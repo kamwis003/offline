@@ -4,11 +4,10 @@ import { useRef, useState, useEffect, useCallback } from "react";
 import { Card, CardHeader, CardContent, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Trash2, Pencil, Check, X, Clock, Loader2, CheckCircle2, XCircle, AlertCircle, Globe } from "lucide-react";
+import { Trash2, Pencil, Check, X, Clock, Loader2, CheckCircle2, XCircle, AlertCircle } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Label } from "@/components/ui/label";
 
 const API_URL = "http://localhost:8000";
 
@@ -28,8 +27,7 @@ type SavedVideo = {
   video_path?: string;
   status?: TranscriptionStatus;
   error_message?: string;
-  source_language?: string;
-  target_language?: string;
+  language?: string;
 };
 
 const STATUS_CONFIG = {
@@ -59,11 +57,11 @@ const STATUS_CONFIG = {
   },
 };
 
-const LANGUAGES = [
-  { code: "pl", name: "Polski", flag: "🇵🇱" },
-  { code: "en", name: "English", flag: "🇬🇧" },
-  { code: "ua", name: "Українська", flag: "🇺🇦" },
-];
+const LANGUAGE_FLAGS = {
+  pl: "🇵🇱",
+  en: "🇬🇧",
+  ua: "🇺🇦",
+};
 
 export default function Page() {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -79,37 +77,59 @@ export default function Page() {
   const [localVideoUrl, setLocalVideoUrl] = useState<string>("");
   const [editingId, setEditingId] = useState<string>("");
   const [editingName, setEditingName] = useState<string>("");
-  const [sourceLanguage, setSourceLanguage] = useState<string>("pl");
-  const [targetLanguage, setTargetLanguage] = useState<string>("pl");
+  const [selectedLanguage, setSelectedLanguage] = useState<string>("pl");
 
   const fetchSavedVideos = useCallback(async () => {
     try {
       const res = await fetch(`${API_URL}/transcriptions`);
       const data = await res.json();
+      console.log("📦 Fetched videos:", data.transcriptions?.length || 0, data);
       setSavedVideos(data.transcriptions || []);
     } catch (error) {
       console.error("❌ Error fetching saved videos:", error);
     }
   }, []);
 
+  // Pobierz listę przy starcie
   useEffect(() => {
+    console.log("🚀 Initial fetch");
     fetchSavedVideos();
   }, [fetchSavedVideos]);
 
+  // Automatyczne ładowanie ostatniego ukończonego filmu
+  useEffect(() => {
+    // Sprawdź czy nie ma załadowanego filmu i czy nie ma lokalnego wideo
+    if (!currentVideoId && !localVideoUrl && savedVideos.length > 0) {
+      // Znajdź pierwszy ukończony film (lista jest już posortowana od najnowszych)
+      const firstCompletedVideo = savedVideos.find(v => v.status === "completed");
+      
+      if (firstCompletedVideo) {
+        console.log("🎬 Auto-loading latest completed video:", firstCompletedVideo.filename);
+        loadSavedVideo(firstCompletedVideo);
+      }
+    }
+  }, [savedVideos, currentVideoId, localVideoUrl]);
+
+  // Inteligentny auto-refresh - tylko gdy są filmy w trakcie
   useEffect(() => {
     const hasProcessing = savedVideos.some(
       (v) => v.status === "processing" || v.status === "waiting"
     );
 
+    // Wyczyść poprzedni interval
     if (refreshIntervalRef.current) {
       clearInterval(refreshIntervalRef.current);
       refreshIntervalRef.current = null;
     }
 
     if (hasProcessing) {
+      console.log("⏰ Starting auto-refresh (found processing videos)");
       refreshIntervalRef.current = setInterval(() => {
+        console.log("🔄 Auto-refresh");
         fetchSavedVideos();
-      }, 3000);
+      }, 3000); // Co 3 sekundy
+    } else {
+      console.log("⏹️ No processing videos, stopping auto-refresh");
     }
 
     return () => {
@@ -119,6 +139,7 @@ export default function Page() {
     };
   }, [savedVideos, fetchSavedVideos]);
 
+  // Nasłuchiwanie czasu odtwarzania wideo
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
@@ -145,13 +166,11 @@ export default function Page() {
     setLoading(true);
 
     const file = fileInputRef.current.files[0];
-    console.log("🎬 Starting transcription for:", file.name);
-    console.log("🌍 Languages:", sourceLanguage, "→", targetLanguage);
+    console.log("🎬 Starting transcription for:", file.name, "Language:", selectedLanguage);
     
     const form = new FormData();
     form.append("file", file);
-    form.append("source_language", sourceLanguage);
-    form.append("target_language", targetLanguage);
+    form.append("language", selectedLanguage);
 
     try {
       const res = await fetch(`${API_URL}/transcribe/file`, {
@@ -162,10 +181,13 @@ export default function Page() {
       const data = await res.json();
       console.log("✅ Response:", data);
       
+      // Odśwież listę po 1 sekundzie
       setTimeout(() => {
+        console.log("🔄 Refreshing after upload");
         fetchSavedVideos();
       }, 1000);
       
+      // Wyczyść UI
       if (fileInputRef.current) {
         fileInputRef.current.value = "";
       }
@@ -180,6 +202,9 @@ export default function Page() {
       if (videoRef.current) {
         videoRef.current.src = "";
       }
+      
+      // Wyczyść currentVideoId żeby automatyczne ładowanie zadziałało
+      setCurrentVideoId("");
       
     } catch (error) {
       console.error("❌ Error starting transcription:", error);
@@ -201,6 +226,7 @@ export default function Page() {
       return;
     }
     
+    console.log("📹 Loading saved video:", video.filename);
     setSentences(video.segments);
     setCurrentVideoId(video.id);
     setCurrentVideoName(video.filename);
@@ -301,11 +327,6 @@ export default function Page() {
     });
   };
 
-  const getLanguageName = (code?: string) => {
-    const lang = LANGUAGES.find(l => l.code === code);
-    return lang ? `${lang.flag} ${lang.name}` : code;
-  };
-
   const currentSubtitle = getCurrentSubtitle();
   const processingCount = savedVideos.filter(v => 
     v.status === "waiting" || v.status === "processing"
@@ -320,95 +341,61 @@ export default function Page() {
             <CardTitle>
               {currentVideoName ? currentVideoName : "Plik wideo"}
             </CardTitle>
+            <div className="flex gap-2 items-center mt-4">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="video/*"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file && videoRef.current) {
+                    if (localVideoUrl) {
+                      URL.revokeObjectURL(localVideoUrl);
+                    }
+                    
+                    const newUrl = URL.createObjectURL(file);
+                    videoRef.current.src = newUrl;
+                    setLocalVideoUrl(newUrl);
+                    setCurrentVideoName(file.name);
+                    setCurrentVideoId("");
+                    setSentences([]);
+                  }
+                }}
+                className="flex-1"
+              />
+              
+              <Select value={selectedLanguage} onValueChange={setSelectedLanguage}>
+                <SelectTrigger className="w-[140px]">
+                  <SelectValue placeholder="Język" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="pl">🇵🇱 Polski</SelectItem>
+                  <SelectItem value="en">🇬🇧 English</SelectItem>
+                  <SelectItem value="ua">🇺🇦 Українська</SelectItem>
+                </SelectContent>
+              </Select>
+              
+              <Button onClick={transcribe} disabled={loading || !fileInputRef.current?.files?.[0]}>
+                {loading ? "Wysyłanie..." : "Transkrybuj"}
+              </Button>
+            </div>
           </CardHeader>
 
-          <CardContent className="space-y-4">
-            <div className="relative">
-              <video ref={videoRef} controls className="w-full bg-black rounded" />
+          <CardContent className="relative">
+            <video ref={videoRef} controls className="w-full bg-black rounded" />
 
-              {currentSubtitle && (
-                <div className="absolute bottom-16 left-0 right-0 flex justify-center px-4 pointer-events-none">
-                  <div className="bg-black/80 text-white px-4 py-3 rounded text-center max-w-3xl">
-                    <div className="text-lg font-semibold mb-2">
-                      {currentSubtitle.text}
-                    </div>
-                    <div className="text-sm opacity-70 border-t border-white/30 pt-2">
-                      @@@Materiał do wyłącznego użytkowania dla: Imie i Nazwisko@@@
-                    </div>
+            {currentSubtitle && (
+              <div className="absolute bottom-16 left-0 right-0 flex justify-center px-4 pointer-events-none">
+                <div className="bg-black/80 text-white px-4 py-3 rounded text-center max-w-3xl">
+                  <div className="text-lg font-semibold mb-2">
+                    {currentSubtitle.text}
+                  </div>
+                  <div className="text-sm opacity-70 border-t border-white/30 pt-2">
+                    @@@Materiał do wyłącznego użytkowania dla: Imie i Nazwisko@@@
                   </div>
                 </div>
-              )}
-            </div>
-
-            {/* Sekcja transkrypcji */}
-            <div className="border-t pt-4 space-y-4">
-              <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <Label htmlFor="source-lang" className="flex items-center gap-2">
-                    <Globe className="h-4 w-4" />
-                    Język video
-                  </Label>
-                  <Select value={sourceLanguage} onValueChange={setSourceLanguage}>
-                    <SelectTrigger id="source-lang">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {LANGUAGES.map((lang) => (
-                        <SelectItem key={lang.code} value={lang.code}>
-                          {lang.flag} {lang.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <div className="space-y-2">
-                  <Label htmlFor="target-lang" className="flex items-center gap-2">
-                    <Globe className="h-4 w-4" />
-                    Tłumaczenie na
-                  </Label>
-                  <Select value={targetLanguage} onValueChange={setTargetLanguage}>
-                    <SelectTrigger id="target-lang">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {LANGUAGES.map((lang) => (
-                        <SelectItem key={lang.code} value={lang.code}>
-                          {lang.flag} {lang.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
               </div>
-
-              <div className="flex gap-2">
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="video/*"
-                  className="flex-1"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file && videoRef.current) {
-                      if (localVideoUrl) {
-                        URL.revokeObjectURL(localVideoUrl);
-                      }
-                      
-                      const newUrl = URL.createObjectURL(file);
-                      videoRef.current.src = newUrl;
-                      setLocalVideoUrl(newUrl);
-                      setCurrentVideoName(file.name);
-                      setCurrentVideoId("");
-                      setSentences([]);
-                    }
-                  }}
-                />
-                <Button onClick={transcribe} disabled={loading || !fileInputRef.current?.files?.[0]}>
-                  {loading ? "Wysyłanie..." : "Transkrybuj"}
-                </Button>
-              </div>
-            </div>
+            )}
           </CardContent>
         </Card>
 
@@ -437,6 +424,7 @@ export default function Page() {
                     const videoStatus = video.status || "completed";
                     const statusConfig = STATUS_CONFIG[videoStatus];
                     const StatusIcon = statusConfig.icon;
+                    const languageFlag = LANGUAGE_FLAGS[video.language as keyof typeof LANGUAGE_FLAGS] || "🌐";
                     
                     return (
                       <div
@@ -485,6 +473,7 @@ export default function Page() {
                             ) : (
                               <>
                                 <div className="flex items-center gap-2 mb-1">
+                                  <span className="text-lg">{languageFlag}</span>
                                   <p className="font-medium text-sm truncate flex-1">
                                     {video.filename}
                                   </p>
@@ -493,19 +482,10 @@ export default function Page() {
                                     <span className="text-xs">{statusConfig.label}</span>
                                   </Badge>
                                 </div>
-                                <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                                  <span>{formatDate(video.timestamp)}</span>
-                                  <span>•</span>
-                                  <span>{video.segments.length} segmentów</span>
-                                  {video.source_language && video.target_language && (
-                                    <>
-                                      <span>•</span>
-                                      <span className="flex items-center gap-1">
-                                        {getLanguageName(video.source_language)} → {getLanguageName(video.target_language)}
-                                      </span>
-                                    </>
-                                  )}
-                                </div>
+                                <p className="text-xs text-muted-foreground">
+                                  {formatDate(video.timestamp)} • {video.segments.length}{" "}
+                                  segmentów
+                                </p>
                                 {videoStatus === "error" && video.error_message && (
                                   <div className="flex items-start gap-1 mt-1 text-xs text-red-600">
                                     <AlertCircle className="h-3 w-3 mt-0.5 flex-shrink-0" />

@@ -46,13 +46,6 @@ class TranscriptionStatus(str, Enum):
     COMPLETED = "completed"
     ERROR = "error"
 
-# ---------- Language Mapping ----------
-LANGUAGE_CODES = {
-    "pl": "pl",
-    "en": "en",
-    "ua": "uk"  # Whisper używa "uk" dla ukraińskiego
-}
-
 def load_transcriptions():
     if os.path.exists(TRANSCRIPTIONS_FILE):
         try:
@@ -85,7 +78,7 @@ def update_transcription_status(video_id: str, status: TranscriptionStatus, segm
             break
 
 # ---------- Background Task ----------
-def process_transcription(video_id: str, video_path: str, source_lang: str, target_lang: str):
+def process_transcription(video_id: str, video_path: str, language: str = "pl"):
     """Funkcja przetwarzająca transkrypcję w tle"""
     audio_fd, audio_path = tempfile.mkstemp(suffix=".wav")
     os.close(audio_fd)
@@ -109,10 +102,16 @@ def process_transcription(video_id: str, video_path: str, source_lang: str, targ
             stderr=subprocess.DEVNULL,
         )
 
-        # Użyj kodu języka Whisper
-        whisper_lang = LANGUAGE_CODES.get(source_lang, "pl")
-        print(f"🎤 Transcribing {video_id} from {source_lang} (whisper: {whisper_lang})...")
+        # Mapowanie kodów języków
+        language_map = {
+            "pl": "pl",
+            "en": "en",
+            "ua": "uk"  # Whisper używa "uk" dla ukraińskiego
+        }
         
+        whisper_lang = language_map.get(language.lower(), "pl")
+        
+        print(f"🎤 Transcribing {video_id} in {whisper_lang}...")
         segments, _ = asr.transcribe(
             audio_path,
             language=whisper_lang,
@@ -135,11 +134,6 @@ def process_transcription(video_id: str, video_path: str, source_lang: str, targ
 
         print(f"✅ Found {len(result)} segments for {video_id}")
 
-        # TODO: Tutaj można dodać tłumaczenie jeśli source_lang != target_lang
-        # Na razie tylko transkrybujemy w języku źródłowym
-        if source_lang != target_lang:
-            print(f"ℹ️  Translation from {source_lang} to {target_lang} not implemented yet")
-
         # Zaktualizuj ze statusem "completed"
         update_transcription_status(video_id, TranscriptionStatus.COMPLETED, segments=result)
         
@@ -158,19 +152,21 @@ class Segment(BaseModel):
     start: float
     end: float
 
+class TranscriptionSave(BaseModel):
+    filename: str
+    segments: List[Segment]
+
 class RenameRequest(BaseModel):
     new_filename: str
 
 # ---------- Endpoints ----------
 @app.post("/transcribe/file")
 async def transcribe_file(
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
-    source_language: str = Form(...),
-    target_language: str = Form(...),
-    background_tasks: BackgroundTasks = None
+    language: str = Form("pl")
 ):
-    print(f"📹 Received video: {file.filename}")
-    print(f"🌍 Languages: {source_language} → {target_language}")
+    print(f"📹 Received video: {file.filename}, language: {language}")
     
     # Generuj unikalne ID dla tego wideo
     video_id = str(uuid.uuid4())
@@ -195,21 +191,21 @@ async def transcribe_file(
         "timestamp": datetime.now().isoformat(),
         "video_path": saved_video_path,
         "status": TranscriptionStatus.WAITING,
-        "source_language": source_language,
-        "target_language": target_language,
+        "language": language,
         "segments": []
     }
     transcriptions.append(new_transcription)
     save_transcriptions(transcriptions)
-    print(f"✅ Created transcription entry with status: waiting")
+    print(f"✅ Created transcription entry with status: waiting, language: {language}")
 
     # Uruchom transkrypcję w tle
-    background_tasks.add_task(process_transcription, video_id, saved_video_path, source_language, target_language)
+    background_tasks.add_task(process_transcription, video_id, saved_video_path, language)
     
     # Zwróć natychmiast video_id
     return {
         "video_id": video_id,
         "status": TranscriptionStatus.WAITING,
+        "language": language,
         "message": "Transkrypcja rozpoczęta w tle"
     }
 
